@@ -387,10 +387,10 @@ async function renderYouTubeFakeChat({
 
 module.exports = {
   config: {
-    name: "ytfakechat",
-    aliases: ["ytchat", "superchat", "ytsc"],
+    name: "ytchat",
+    aliases: ["ytsc"],
     version: "1.0",
-    author: "ZYNX",
+    author: "𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍",
     countDown: 4,
     role: 0,
     shortDescription: {

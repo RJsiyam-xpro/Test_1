@@ -70,6 +70,26 @@ function isAdminUser(context) {
   return allAdmins.has(senderID);
 }
 
+function createMediaStream(filePath) {
+  const stream = fs.createReadStream(filePath);
+  stream.path = filePath;
+  return stream;
+}
+
+function scheduleCleanup(filePath, delayMs = 15000) {
+  if (!filePath) return;
+  const timer = setTimeout(() => {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (err) {
+      console.error("Cleanup error:", err);
+    }
+  }, delayMs);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 async function safeSend({ api, message, event }, payload) {
   const { threadID, messageID } = event || {};
   if (message && typeof message.reply === 'function') {
@@ -80,7 +100,7 @@ async function safeSend({ api, message, event }, payload) {
   });
 }
 
-async function safeUnsend(api, msgInfo, threadID) {
+async function safeUnsend(api, msgInfo) {
   const msgID = msgInfo?.messageID;
   if (!msgID || typeof api?.unsendMessage !== 'function') return;
   try {
@@ -173,14 +193,17 @@ module.exports = {
         osRelease: os.release()
       });
 
-      const fileBuffer = fs.readFileSync(imagePath);
+      const attachmentStream = createMediaStream(imagePath);
 
-      await safeUnsend(api, sendLoading, threadID);
+      await safeUnsend(api, sendLoading);
 
       const sent = await safeSend(context, {
         body: "𝐒𝐘𝐒𝐓𝐄𝐌 𝐀𝐍𝐀𝐋𝐘𝐓𝐈𝐂𝐒",
-        attachment: fileBuffer
+        attachment: attachmentStream
       });
+
+      attachmentStream.on('close', () => scheduleCleanup(imagePath, 2000));
+      scheduleCleanup(imagePath, 20000);
 
       if (!admin && senderID) {
         markUserUsed(senderID);
@@ -189,19 +212,12 @@ module.exports = {
       return sent;
     } catch (error) {
       console.error("Uptime Error:", error);
-      await safeUnsend(api, sendLoading, threadID);
+      scheduleCleanup(imagePath, 1000);
+      await safeUnsend(api, sendLoading);
       try {
         return await safeSend(context, `❌ Failed to generate system analytics card: ${error.message}`);
       } catch (_) {
-        api.sendMessage(`❌ Failed to generate system analytics card.`, threadID, messageID);
-      }
-    } finally {
-      try {
-        if (imagePath && fs.existsSync(imagePath)) {
-          fs.unlinkSync(imagePath);
-        }
-      } catch (err) {
-        console.error(err);
+        api.sendMessage("❌ Failed to generate system analytics card.", threadID, messageID);
       }
     }
   }

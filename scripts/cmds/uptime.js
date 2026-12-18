@@ -834,7 +834,7 @@ async function executeStyle3(context) {
 
 module.exports = {
 	config: {
-		name: "up",
+		name: "uptime",
 		aliases: ["upall"],
 		version: "12.2",
 		author: LOCKED_AUTHOR,

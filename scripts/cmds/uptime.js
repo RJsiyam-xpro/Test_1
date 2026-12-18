@@ -1,9 +1,15 @@
 const os = require('os');
 const moment = require('moment-timezone');
-const mongoose = require('mongoose');
 const Canvas = require('canvas');
 const fs = require('fs');
 const path = require('path');
+
+let mongoose = null;
+try {
+  mongoose = require('mongoose');
+} catch (e) {
+  mongoose = null;
+}
 
 const LOCKED_AUTHOR = "𝆠፝𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍";
 
@@ -12,6 +18,80 @@ try {
   GIFEncoder = require('gifencoder');
 } catch (e) {
   GIFEncoder = null;
+}
+
+const USAGE_FILE = path.join(__dirname, 'cache', 'uptime_once_users.json');
+
+function readUsedUsers() {
+  try {
+    if (!fs.existsSync(USAGE_FILE)) return [];
+    const data = JSON.parse(fs.readFileSync(USAGE_FILE, 'utf8'));
+    return Array.isArray(data) ? data.map(String) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function markUserUsed(senderID) {
+  try {
+    const dir = path.dirname(USAGE_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const list = new Set(readUsedUsers());
+    list.add(String(senderID));
+    fs.writeFileSync(USAGE_FILE, JSON.stringify([...list], null, 2));
+  } catch (e) {
+    console.error("Failed to save usage record:", e);
+  }
+}
+
+function isAdminUser(context) {
+  const senderID = String(context?.event?.senderID || '');
+  if (!senderID) return false;
+
+  const envAdmins = String(process.env.BOT_ADMINS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  const cfgAdmins = Array.isArray(context?.config?.adminBot)
+    ? context.config.adminBot.map(String)
+    : [];
+
+  const globalAdmins = Array.isArray(global?.GoatBot?.config?.adminBot)
+    ? global.GoatBot.config.adminBot.map(String)
+    : Array.isArray(global?.config?.ADMINBOT)
+      ? global.config.ADMINBOT.map(String)
+      : [];
+
+  const role = Number(context?.event?.role ?? context?.role ?? 0);
+  if (role >= 1) return true;
+
+  const allAdmins = new Set([...envAdmins, ...cfgAdmins, ...globalAdmins]);
+  return allAdmins.has(senderID);
+}
+
+async function safeSend({ api, message, event }, payload) {
+  const { threadID, messageID } = event || {};
+  if (message && typeof message.reply === 'function') {
+    return await message.reply(payload);
+  }
+  return await new Promise((resolve, reject) => {
+    api.sendMessage(payload, threadID, (err, info) => (err ? reject(err) : resolve(info)), messageID);
+  });
+}
+
+async function safeUnsend(api, msgInfo, threadID) {
+  const msgID = msgInfo?.messageID;
+  if (!msgID || typeof api?.unsendMessage !== 'function') return;
+  try {
+    await new Promise((resolve) => {
+      if (api.unsendMessage.length >= 2) {
+        api.unsendMessage(msgID, () => resolve());
+      } else {
+        Promise.resolve(api.unsendMessage(msgID)).finally(resolve);
+      }
+    });
+  } catch (_) {}
 }
 
 module.exports = {
@@ -26,11 +106,23 @@ module.exports = {
     countDown: 5
   },
 
-  onStart: async function ({ api, event }) {
-    const { threadID, messageID, timestamp } = event;
+  onStart: async function (context) {
+    const { api, event } = context;
+    const { threadID, messageID, timestamp, senderID } = event;
+    const refTime = typeof timestamp === 'number' ? timestamp : Date.now();
+
+    const admin = isAdminUser(context);
+    const usedUsers = readUsedUsers();
+
+    if (!admin && usedUsers.includes(String(senderID))) {
+      return await safeSend(context, "⚠️ সাধারণ ইউজার হিসেবে আপনি ইতিমধ্যে এই কমান্ডটি একবার ব্যবহার করেছেন। (শুধুমাত্র অ্যাডমিন বারবার ব্যবহার করতে পারবেন)");
+    }
+
+    let sendLoading = null;
+    let imagePath = null;
 
     try {
-      const sendLoading = await api.sendMessage("⏳ Generating animated system analytics...", threadID);
+      sendLoading = await safeSend(context, "⏳ Generating animated system analytics...");
 
       const uptime = process.uptime();
       const days = Math.floor(uptime / (3600 * 24));
@@ -38,25 +130,35 @@ module.exports = {
       const mins = Math.floor((uptime % 3600) / 60);
       const secs = Math.floor(uptime % 60);
 
+      const cpus = os.cpus() || [];
+      const firstCpu = cpus[0] || { model: "Unknown", speed: 0 };
+
       const usedRam = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
       const totalRam = (os.totalmem() / 1024 / 1024 / 1024).toFixed(1);
       const freeRam = (os.freemem() / 1024 / 1024 / 1024).toFixed(1);
       const cpuUsage = os.loadavg()[0].toFixed(2);
-      const cpuCores = os.cpus().length;
-      const cpuModel = os.cpus()[0].model;
-      const cpuSpeed = os.cpus()[0].speed;
+      const cpuCores = Math.max(cpus.length, 1);
+      const cpuModel = firstCpu.model;
+      const cpuSpeed = firstCpu.speed;
       const architecture = os.arch();
 
-      const dbStatus = mongoose.connection.readyState === 1 ? "Connected" : "Disconnected";
-      const dbStatusColor = mongoose.connection.readyState === 1 ? "#00ff88" : "#ff3366";
+      const hasMongooseConn = Boolean(mongoose && mongoose.connection);
+      const dbConnected = hasMongooseConn && mongoose.connection.readyState === 1;
+      const dbStatus = !mongoose
+        ? "Not Installed"
+        : dbConnected
+          ? "Connected"
+          : "Disconnected";
+      const dbStatusColor = dbConnected ? "#00ff88" : "#ff3366";
+      const mongooseVersion = mongoose && mongoose.version ? `v${mongoose.version}` : "N/A";
 
       const timeNow = moment.tz("Asia/Dhaka").format("hh:mm:ss A");
       const dateNow = moment.tz("Asia/Dhaka").format("DD/MM/YYYY");
       const timezone = "Asia/Dhaka (GMT+6)";
 
-      const latency = Date.now() - event.timestamp;
+      const latency = Math.max(0, Date.now() - refTime);
 
-      const imagePath = await generateUptimeImage({
+      imagePath = await generateUptimeImage({
         days, hours, mins, secs,
         usedRam, totalRam, freeRam,
         cpuUsage, cpuCores, cpuModel, cpuSpeed, architecture,
@@ -64,33 +166,43 @@ module.exports = {
         timeNow, dateNow, timezone,
         latency,
         nodeVersion: process.version,
-        mongooseVersion: mongoose.version,
+        mongooseVersion,
         platform: os.platform(),
         hostname: os.hostname(),
         osType: os.type(),
         osRelease: os.release()
       });
 
-      if (sendLoading && sendLoading.messageID) {
-        await api.unsendMessage(sendLoading.messageID, threadID);
+      const fileBuffer = fs.readFileSync(imagePath);
+
+      await safeUnsend(api, sendLoading, threadID);
+
+      const sent = await safeSend(context, {
+        body: "𝐒𝐘𝐒𝐓𝐄𝐌 𝐀𝐍𝐀𝐋𝐘𝐓𝐈𝐂𝐒",
+        attachment: fileBuffer
+      });
+
+      if (!admin && senderID) {
+        markUserUsed(senderID);
       }
 
-      return api.sendMessage({
-        body: "𝐒𝐘𝐒𝐓𝐄𝐌 𝐀𝐍𝐀𝐋𝐘𝐓𝐈𝐂𝐒",
-        attachment: fs.createReadStream(imagePath)
-      }, threadID, () => {
-        try {
-          if (fs.existsSync(imagePath)) {
-            fs.unlinkSync(imagePath);
-          }
-        } catch (err) {
-          console.error(err);
-        }
-      }, messageID);
-
+      return sent;
     } catch (error) {
-      console.error(error);
-      await api.sendMessage("❌ Failed to generate system analytics card.", threadID, messageID);
+      console.error("Uptime Error:", error);
+      await safeUnsend(api, sendLoading, threadID);
+      try {
+        return await safeSend(context, `❌ Failed to generate system analytics card: ${error.message}`);
+      } catch (_) {
+        api.sendMessage(`❌ Failed to generate system analytics card.`, threadID, messageID);
+      }
+    } finally {
+      try {
+        if (imagePath && fs.existsSync(imagePath)) {
+          fs.unlinkSync(imagePath);
+        }
+      } catch (err) {
+        console.error(err);
+      }
     }
   }
 };
@@ -473,7 +585,7 @@ function drawStatic(ctx, data, L) {
   drawPanel(ctx, rx, L.botY, rightW, L.botH, "DATABASE & TIME", C.blue);
   [
     ["Database", `● ${data.dbStatus}`, data.dbStatusColor],
-    ["Mongoose", `v${data.mongooseVersion}`, C.green],
+    ["Mongoose", data.mongooseVersion, C.green],
     ["Timezone", data.timezone, C.amber],
     ["Date / Time", `${data.dateNow}  ${data.timeNow}`, "#ffffff"]
   ].forEach((r, i) => {
